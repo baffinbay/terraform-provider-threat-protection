@@ -97,6 +97,10 @@ func (r *IPListResource) Schema(ctx context.Context, req resource.SchemaRequest,
 }
 
 func (r *IPListResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	// Terraform validates again during plan, once these values are known.
+	if hasUnknownNestedValue(req.Config.Raw) {
+		return
+	}
 	var data IPListResourceModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &data)...)
 	if resp.Diagnostics.HasError() {

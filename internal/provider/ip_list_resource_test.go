@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -205,6 +206,26 @@ func TestIPListResourceRejectsInvalidEntries(t *testing.T) {
 			})
 		})
 	}
+}
+
+// Entries from a variable are unknown while Terraform validates the module, and
+// must still be checked once they are known.
+func TestIPListResourceValidatesEntriesFromVariable(t *testing.T) {
+	setTestTokenCache(t)
+	config := `
+variable "entries" {
+  type    = list(object({ value = string }))
+  default = [{ value = "198.51.100.0/24" }, { value = "198.51.100.0/24" }]
+}
+` + strings.Replace(ipListResourceConfig("https://example.com", "test-list", ""), "entries = []", "entries = var.entries", 1)
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []tfresource.TestStep{{
+			Config:      config,
+			PlanOnly:    true,
+			ExpectError: regexp.MustCompile(`Duplicate IP List Entry`),
+		}},
+	})
 }
 
 func TestIPListResourceReadWrongTypeFails(t *testing.T) {

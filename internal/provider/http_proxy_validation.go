@@ -15,6 +15,10 @@ import (
 )
 
 func (r *HTTPProxyResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	// Terraform validates again during plan, once these values are known.
+	if hasUnknownNestedValue(req.Config.Raw) {
+		return
+	}
 	var data HTTPProxyResourceModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &data)...)
 	if resp.Diagnostics.HasError() {

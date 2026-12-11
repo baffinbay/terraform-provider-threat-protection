@@ -299,10 +299,8 @@ resource "terraform_data" "policy" { input = "` + strategy + `" }
 	}})
 }
 
-// Known limitation, shared by every nested block of baffinbay_http_proxy: the
-// resource model can't hold a whole block that is unknown at plan time. Tracked
-// in PDEV-4598; when it's fixed, this test should be changed to expect success.
-func TestHTTPProxyCachePolicyUnknownObjectIsNotYetSupported(t *testing.T) {
+// A whole block that is only known at apply time is planned as unknown.
+func TestHTTPProxyCachePolicyUnknownObject(t *testing.T) {
 	setTestTokenCache(t)
 	server := newHTTPProxyStateServer(t)
 	defer server.Close()
@@ -313,6 +311,12 @@ resource "terraform_data" "policy" { input = { strategy = "BACKEND_RESPONSE_HEAD
 			`protocol_settings = { version = "HTTP1.1" }`,
 			`protocol_settings = { version = "HTTP1.1" }
   cache_policy = terraform_data.policy.output`, 1),
-		ExpectError: regexp.MustCompile(`Received unknown value, however the target type cannot handle unknown`),
+		ConfigPlanChecks: tfresource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+			plancheck.ExpectUnknownValue("baffinbay_http_proxy.test", tfjsonpath.New("cache_policy")),
+		}},
+		Check: tfresource.TestCheckResourceAttr("baffinbay_http_proxy.test", "cache_policy.strategy", cacheBackend),
+		PostApplyFunc: func() {
+			assertCachePolicySent(t, server.lastMutation(t), cacheBackend)
+		},
 	}}})
 }
