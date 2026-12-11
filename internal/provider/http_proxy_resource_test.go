@@ -21,6 +21,7 @@ import (
 	tfresource "github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 )
 
 const (
@@ -1005,4 +1006,103 @@ func TestHTTPProxyPlanKeepsImportedLinkPreviewWhenOmitted(t *testing.T) {
 	if got := planned.BotProtection.LinkPreviewEnabled; !got.ValueBool() {
 		t.Fatalf("expected imported link_preview_enabled=true to be kept, got %s", got)
 	}
+}
+
+func assertBackendHostsSent(t *testing.T, payload client.HTTPProxyRequest, want ...string) {
+	t.Helper()
+	if payload.Data.Attributes.Backend == nil {
+		t.Fatal("backend was not sent")
+	}
+	got := make([]string, 0, len(payload.Data.Attributes.Backend.Hosts))
+	for _, host := range payload.Data.Attributes.Backend.Hosts {
+		got = append(got, fmt.Sprintf("%s:%d", host.Address, host.Port))
+	}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("backend hosts sent = %v, want %v", got, want)
+	}
+}
+
+// Terraform validates a module before it has variable values, so a list from a
+// variable (a module input in practice) is unknown in ValidateConfig.
+func TestHTTPProxyBackendHostsFromVariable(t *testing.T) {
+	setTestTokenCache(t)
+	server := newHTTPProxyStateServer(t)
+	defer server.Close()
+	const addr = "baffinbay_http_proxy.test"
+	config := func(hosts, protocolVersion string) string {
+		return testProviderConfig(server.URL) + `
+variable "backend_hosts" {
+  type    = list(object({ address = string, port = number }))
+  default = ` + hosts + `
+}
+` + strings.NewReplacer(
+			`version = "HTTP1.1"`, `version = "`+protocolVersion+`"`,
+			`backend = { hosts = [{ address = "origin.example.com", port = 80 }] }`,
+			`backend = {
+    delivery_method = "LEAST_CONNECTIONS"
+    hosts           = var.backend_hosts
+  }`,
+		).Replace(httpProxyMinimalResource("test-http", true))
+	}
+
+	tfresource.UnitTest(t, tfresource.TestCase{ProtoV6ProviderFactories: testAccProtoV6ProviderFactories, Steps: []tfresource.TestStep{
+		{
+			// Cross-field validation still runs once the variable is known.
+			Config:      config(`[{ address = "10.10.10.11", port = 443 }]`, "HTTP2.0"),
+			PlanOnly:    true,
+			ExpectError: regexp.MustCompile(`HTTP/2 requires`),
+		},
+		{
+			Config: config(`[{ address = "10.10.10.11", port = 443 }, { address = "10.10.10.12", port = 443 }]`, "HTTP1.1"),
+			Check:  tfresource.TestCheckResourceAttr(addr, "backend.hosts.#", "2"),
+			PostApplyFunc: func() {
+				assertBackendHostsSent(t, server.lastMutation(t), "10.10.10.11:443", "10.10.10.12:443")
+			},
+		},
+		{
+			Config: config(`[{ address = "10.10.10.13", port = 443 }]`, "HTTP1.1"),
+			Check:  tfresource.TestCheckResourceAttr(addr, "backend.hosts.#", "1"),
+			PostApplyFunc: func() {
+				assertBackendHostsSent(t, server.lastMutation(t), "10.10.10.13:443")
+			},
+		},
+	}})
+}
+
+// A list that is only known after apply (here: another resource's output).
+func TestHTTPProxyBackendHostsUnknownUntilApply(t *testing.T) {
+	setTestTokenCache(t)
+	server := newHTTPProxyStateServer(t)
+	defer server.Close()
+	const addr = "baffinbay_http_proxy.test"
+	config := func(address string) string {
+		return testProviderConfig(server.URL) + `
+resource "terraform_data" "hosts" { input = [{ address = "` + address + `", port = 443 }] }
+` + strings.Replace(httpProxyMinimalResource("test-http", true),
+			`backend = { hosts = [{ address = "origin.example.com", port = 80 }] }`,
+			`backend = { hosts = terraform_data.hosts.output }`, 1)
+	}
+
+	tfresource.UnitTest(t, tfresource.TestCase{ProtoV6ProviderFactories: testAccProtoV6ProviderFactories, Steps: []tfresource.TestStep{
+		{
+			Config: config("10.10.10.11"),
+			ConfigPlanChecks: tfresource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+				plancheck.ExpectUnknownValue(addr, tfjsonpath.New("backend").AtMapKey("hosts")),
+			}},
+			Check: tfresource.ComposeAggregateTestCheckFunc(
+				tfresource.TestCheckResourceAttr(addr, "backend.hosts.0.address", "10.10.10.11"),
+				tfresource.TestCheckResourceAttr(addr, "backend.delivery_method", "LEAST_CONNECTIONS"),
+			),
+			PostApplyFunc: func() {
+				assertBackendHostsSent(t, server.lastMutation(t), "10.10.10.11:443")
+			},
+		},
+		{
+			Config: config("10.10.10.12"),
+			Check:  tfresource.TestCheckResourceAttr(addr, "backend.hosts.0.address", "10.10.10.12"),
+			PostApplyFunc: func() {
+				assertBackendHostsSent(t, server.lastMutation(t), "10.10.10.12:443")
+			},
+		},
+	}})
 }

@@ -613,6 +613,12 @@ func (r *HTTPProxyResource) ModifyPlan(ctx context.Context, req resource.ModifyP
 	if req.Plan.Raw.IsNull() {
 		return
 	}
+	// The model can't hold an unknown list or block. Keep the framework's plan,
+	// where unset computed values are unknown; Terraform plans again at apply
+	// time with known values, and then the defaults below are applied.
+	if hasUnknownNestedValue(req.Config.Raw) {
+		return
+	}
 
 	var config HTTPProxyResourceModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
